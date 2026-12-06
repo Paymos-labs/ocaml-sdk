@@ -1,0 +1,29 @@
+opam-version: "2.0"
+synopsis: "Official OCaml SDK for the Paymos non-custodial stablecoin payment API"
+description:
+  "Zero-dependency OCaml SDK for Paymos: Merchant API request/JSON builders, environment configuration, and constant-time HMAC-SHA256 X-Webhook-Signature verification with dual-secret rotation and replay protection for USDT, USDC, USD1, DAI, and XAUT payments across 13 blockchain networks."
+maintainer: ["Paymos Labs <support@paymos.io>"]
+authors: ["Paymos Labs <support@paymos.io>"]
+license: "MIT"
+tags: ["paymos" "payments" "stablecoin" "usdt" "usdc" "webhooks" "hmac"]
+homepage: "https://paymos.io"
+doc: "https://paymos.io/docs/server-sdks"
+bug-reports: "https://github.com/Paymos-labs/ocaml-sdk/issues"
+depends: [
+  "ocaml" {>= "4.14"}
+  "dune" {>= "3.0"}
+]
+build: [
+  ["dune" "subst"] {dev}
+  [
+    "dune"
+    "build"
+    "-p"
+    name
+    "-j"
+    jobs
+    "@install"
+    "@runtest" {with-test}
+  ]
+]
+dev-repo: "git+https://github.com/Paymos-labs/ocaml-sdk.git"
