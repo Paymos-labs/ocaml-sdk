@@ -27,3 +27,4 @@ build: [
   ]
 ]
 dev-repo: "git+https://github.com/Paymos-labs/ocaml-sdk.git"
+x-maintenance-intent: ["(latest)"]

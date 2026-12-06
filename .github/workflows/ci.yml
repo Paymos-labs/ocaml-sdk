@@ -15,5 +15,9 @@ jobs:
           ocaml-compiler: 5.2
       - name: Lint opam file
         run: opam lint paymos.opam
+      - name: Install dependencies
+        run: opam install . --deps-only --with-test -y
       - name: Build & test
-        run: opam exec -- dune runtest
+        run: |
+          opam exec -- dune build
+          opam exec -- dune runtest
