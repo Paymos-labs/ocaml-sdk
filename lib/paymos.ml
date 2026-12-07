@@ -1,4 +1,4 @@
-(** Official OCaml SDK for the Paymos non-custodial stablecoin payment API. *)
+(** Official OCaml SDK for the Paymos crypto payment gateway API. *)
 
 module Crypto = struct
   let k =
@@ -118,9 +118,31 @@ module Crypto = struct
     done;
     Bytes.unsafe_to_string out
 
+  let base64_encode (s : string) : string =
+    let tbl = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/" in
+    let len = String.length s in
+    let buf = Buffer.create (((len + 2) / 3) * 4) in
+    let rec loop i =
+      if i >= len then ()
+      else
+        let b0 = Char.code s.[i] in
+        let has1 = i + 1 < len in
+        let has2 = i + 2 < len in
+        let b1 = if has1 then Char.code s.[i + 1] else 0 in
+        let b2 = if has2 then Char.code s.[i + 2] else 0 in
+        let triple = (b0 lsl 16) lor (b1 lsl 8) lor b2 in
+        Buffer.add_char buf tbl.[(triple lsr 18) land 0x3f];
+        Buffer.add_char buf tbl.[(triple lsr 12) land 0x3f];
+        Buffer.add_char buf (if has1 then tbl.[(triple lsr 6) land 0x3f] else '=');
+        Buffer.add_char buf (if has2 then tbl.[triple land 0x3f] else '=');
+        loop (i + 3)
+    in
+    loop 0;
+    Buffer.contents buf
+
   let sha256_hex (msg : string) : string = to_hex (sha256_raw msg)
 
-  let hmac_sha256_hex ~(key : string) (msg : string) : string =
+  let hmac_sha256_raw ~(key : string) (msg : string) : string =
     let key_bytes = if String.length key > 64 then sha256_raw key else key in
     let o_pad = Bytes.make 64 '\x5c' in
     let i_pad = Bytes.make 64 '\x36' in
@@ -130,7 +152,13 @@ module Crypto = struct
       Bytes.set i_pad i (Char.chr (b lxor 0x36))
     done;
     let inner = sha256_raw (Bytes.unsafe_to_string i_pad ^ msg) in
-    to_hex (sha256_raw (Bytes.unsafe_to_string o_pad ^ inner))
+    sha256_raw (Bytes.unsafe_to_string o_pad ^ inner)
+
+  let hmac_sha256_hex ~(key : string) (msg : string) : string =
+    to_hex (hmac_sha256_raw ~key msg)
+
+  let hmac_sha256_base64 ~(key : string) (msg : string) : string =
+    base64_encode (hmac_sha256_raw ~key msg)
 
   let constant_time_equal (a : string) (b : string) : bool =
     let la = String.length a and lb = String.length b in
@@ -144,18 +172,16 @@ module Crypto = struct
 end
 
 module Config = struct
-  type environment = Production | Sandbox
-
   type t = {
     api_key : string;
-    environment : environment;
+    api_secret : string;
     base_url : string;
   }
 
-  let production_base_url = "https://api.paymos.io"
-  let sandbox_base_url = "https://sandbox-api.paymos.io"
+  (* Sandbox (pk_test_*) and Production (pk_live_*) share https://api.paymos.io. *)
+  let default_base_url = "https://api.paymos.io"
 
-  let make ?(environment = Production) ?base_url ~api_key () =
+  let make ?base_url ~api_key ~api_secret () =
     let url =
       match base_url with
       | Some u when String.trim u <> "" ->
@@ -163,26 +189,42 @@ module Config = struct
           if String.length s > 0 && s.[String.length s - 1] = '/' then
             String.sub s 0 (String.length s - 1)
           else s
-      | _ -> (
-          match environment with
-          | Production -> production_base_url
-          | Sandbox -> sandbox_base_url)
+      | _ -> default_base_url
     in
-    { api_key = String.trim api_key; environment; base_url = url }
+    {
+      api_key = String.trim api_key;
+      api_secret = String.trim api_secret;
+      base_url = url;
+    }
 
-  let auth_headers cfg =
-    [
-      ("X-Api-Key", cfg.api_key);
-      ("Accept", "application/json");
-      ("Content-Type", "application/json");
-      ("User-Agent", "paymos-ocaml/1.0.0");
-    ]
+  let build_string_to_sign ~timestamp ~method_ ~path ?(query = "") ?(body = "") () =
+    let body_hash = if body = "" then "" else Crypto.sha256_hex body in
+    Printf.sprintf "%s\n%s\n%s\n%s\n%s"
+      timestamp (String.uppercase_ascii method_) path query body_hash
 
-  let invoices_url cfg = cfg.base_url ^ "/api/v1/invoices"
-  let invoice_url cfg id = cfg.base_url ^ "/api/v1/invoices/" ^ id
-  let payment_channels_url cfg = cfg.base_url ^ "/api/v1/payment-channels"
-  let refunds_url cfg = cfg.base_url ^ "/api/v1/refunds"
-  let withdrawals_url cfg = cfg.base_url ^ "/api/v1/withdrawals"
+  let authorization_header cfg ~timestamp ~method_ ~path ?(query = "") ?(body = "") () =
+    let msg = build_string_to_sign ~timestamp ~method_ ~path ~query ~body () in
+    let sig_b64 = Crypto.hmac_sha256_base64 ~key:cfg.api_secret msg in
+    Printf.sprintf "HMAC-SHA256 %s:%s" cfg.api_key sig_b64
+
+  let signed_headers cfg ~timestamp ~method_ ~path ?(query = "") ?(body = "") () =
+    let base =
+      [
+        ("Authorization", authorization_header cfg ~timestamp ~method_ ~path ~query ~body ());
+        ("X-Request-Timestamp", timestamp);
+        ("Accept", "application/json");
+        ("User-Agent", "paymos-ocaml/1.0.2");
+      ]
+    in
+    if body <> "" then base @ [ ("Content-Type", "application/json") ] else base
+
+  let time_url cfg = cfg.base_url ^ "/v1/time"
+  let invoices_url cfg = cfg.base_url ^ "/v1/invoices"
+  let invoice_url cfg id = cfg.base_url ^ "/v1/invoices/" ^ id
+  let payment_channels_url cfg = cfg.base_url ^ "/v1/payment-channels"
+  let refunds_url cfg = cfg.base_url ^ "/v1/refunds"
+  let withdrawals_url cfg = cfg.base_url ^ "/v1/withdrawals"
+  let balances_url cfg = cfg.base_url ^ "/v1/balances"
 end
 
 module Webhook = struct
@@ -251,13 +293,12 @@ end
 
 module Invoice = struct
   type create_request = {
+    project_id : string;
     amount : string;
     currency : string;
-    external_order_id : string option;
-    description : string option;
-    success_url : string option;
-    cancel_url : string option;
-    customer_email : string option;
+    external_order_id : string;
+    network : string option;
+    client_id : string option;
   }
 
   let escape_json_string s =
@@ -281,33 +322,30 @@ module Invoice = struct
 
   let make_create_request
       ?(currency = "USD")
-      ?external_order_id
-      ?description
-      ?success_url
-      ?cancel_url
-      ?customer_email
+      ?network
+      ?client_id
+      ~project_id
       ~amount
+      ~external_order_id
       () =
     {
+      project_id = String.trim project_id;
       amount = String.trim amount;
       currency = String.uppercase_ascii (String.trim currency);
-      external_order_id;
-      description;
-      success_url;
-      cancel_url;
-      customer_email;
+      external_order_id = String.trim external_order_id;
+      network = Option.map (fun n -> String.uppercase_ascii (String.trim n)) network;
+      client_id = Option.map String.trim client_id;
     }
 
   let to_json req =
     let fields =
       [
+        ("project_id", Some req.project_id);
         ("amount", Some req.amount);
         ("currency", Some req.currency);
-        ("externalOrderId", req.external_order_id);
-        ("description", req.description);
-        ("successUrl", req.success_url);
-        ("cancelUrl", req.cancel_url);
-        ("customerEmail", req.customer_email);
+        ("external_order_id", Some req.external_order_id);
+        ("network", req.network);
+        ("client_id", req.client_id);
       ]
     in
     let pairs =

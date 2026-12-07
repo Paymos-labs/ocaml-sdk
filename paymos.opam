@@ -1,7 +1,7 @@
 opam-version: "2.0"
-synopsis: "Official OCaml SDK for the Paymos non-custodial stablecoin payment API"
+synopsis: "Official OCaml SDK for the Paymos crypto payment gateway API"
 description:
-  "Zero-dependency OCaml SDK for Paymos: Merchant API request/JSON builders, environment configuration, and constant-time HMAC-SHA256 X-Webhook-Signature verification with dual-secret rotation and replay protection for USDT, USDC, USD1, DAI, and XAUT payments across 13 blockchain networks."
+  "Zero-dependency OCaml SDK for Paymos: Merchant API canonical HMAC-SHA256 request signing, JSON invoice builders, and constant-time X-Webhook-Signature verification with dual-secret rotation and replay protection for USDT, USDC, USD1, DAI, and gold-backed XAUT across 13 mainnet networks."
 maintainer: ["Paymos Labs <support@paymos.io>"]
 authors: ["Paymos Labs <support@paymos.io>"]
 license: "MIT"

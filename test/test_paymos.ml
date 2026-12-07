@@ -19,51 +19,70 @@ let () =
     "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
     (Paymos.Crypto.sha256_hex "abc");
 
-  (* 2. RFC 4231 HMAC-SHA256 test vector #2 ("Jefe" / "what do ya want for nothing?") *)
+  (* 2. RFC 4231 HMAC-SHA256 test vector #2 *)
   assert_eq "hmac_sha256_rfc4231"
     "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
     (Paymos.Crypto.hmac_sha256_hex ~key:"Jefe" "what do ya want for nothing?");
 
-  (* 3. Paymos Config & URLs *)
-  let prod = Paymos.Config.make ~environment:Production ~api_key:"pm_live_123" () in
-  let sb = Paymos.Config.make ~environment:Sandbox ~api_key:"pm_test_123" () in
-  assert_eq "prod_invoices_url" "https://api.paymos.io/api/v1/invoices" (Paymos.Config.invoices_url prod);
-  assert_eq "sandbox_invoices_url" "https://sandbox-api.paymos.io/api/v1/invoices" (Paymos.Config.invoices_url sb);
-  assert_true "auth_header_has_api_key"
-    (List.assoc "X-Api-Key" (Paymos.Config.auth_headers prod) = "pm_live_123");
+  (* 3. Canonical Paymos SDK conformance vectors (plugins/sdk-conformance/contract.json) *)
+  let cfg = Paymos.Config.make ~api_key:"pk_test_key" ~api_secret:"sk_test_secret" () in
+  assert_eq "canonical_post_signing"
+    "HMAC-SHA256 pk_test_key:AS+pbf8GlSGee9Oh5XhpasBpXB488AGEoqjDMx+dwak="
+    (Paymos.Config.authorization_header cfg ~timestamp:"1700000000" ~method_:"POST"
+       ~path:"/v1/invoices" ~body:"{\"amount\":\"10.00\"}" ());
+  assert_eq "canonical_post_empty_body_signing"
+    "HMAC-SHA256 pk_test_key:3vOr/bIyVDPQWapX33E1H5tdzAseP+orHIX0q/HNuR8="
+    (Paymos.Config.authorization_header cfg ~timestamp:"1700000000" ~method_:"POST"
+       ~path:"/v1/invoices/inv_74BPZFhr9qy9Uz2fbRkdJX/cancel" ());
+  assert_eq "canonical_get_query_signing"
+    "HMAC-SHA256 pk_test_key:O8M5GGSzzJAgj5w1jDViIWS4njJvohvnZi7+twuG+e0="
+    (Paymos.Config.authorization_header cfg ~timestamp:"1700000000" ~method_:"GET"
+       ~path:"/v1/invoices" ~query:"?limit=50&project_id=prj%2Fa&status=paid&status=paid_over" ());
 
-  (* 4. Webhook signing & verification (valid, dual-v1 rotation, tampered, expired, malformed) *)
-  let secret = "whsec_ocaml_test_01" in
-  let body = "{\"eventId\":\"evt_1\",\"eventType\":\"invoice.paid\"}" in
-  let ts = 1796590000L in
-  let sig_hdr = Paymos.Webhook.sign ~timestamp:ts ~raw_body:body ~secret in
-  assert_true "webhook_valid"
-    (Paymos.Webhook.verify ~raw_body:body ~signature_header:sig_hdr ~secret ~now:(Int64.add ts 15L) ());
-  let old_sig = Paymos.Crypto.hmac_sha256_hex ~key:"whsec_rotated_old" (Int64.to_string ts ^ "." ^ body) in
-  let dual_hdr = Printf.sprintf "t=%Ld,v1=%s,v1=%s" ts old_sig
-      (Paymos.Crypto.hmac_sha256_hex ~key:secret (Int64.to_string ts ^ "." ^ body)) in
-  assert_true "webhook_dual_v1"
-    (Paymos.Webhook.verify ~raw_body:body ~signature_header:dual_hdr ~secret ~now:(Int64.add ts 15L) ());
+  (* 4. Canonical URLs & headers *)
+  assert_eq "invoices_url" "https://api.paymos.io/v1/invoices" (Paymos.Config.invoices_url cfg);
+  assert_eq "withdrawals_url" "https://api.paymos.io/v1/withdrawals" (Paymos.Config.withdrawals_url cfg);
+  assert_eq "balances_url" "https://api.paymos.io/v1/balances" (Paymos.Config.balances_url cfg);
+  let hdrs =
+    Paymos.Config.signed_headers cfg ~timestamp:"1700000000" ~method_:"POST"
+      ~path:"/v1/invoices" ~body:"{\"amount\":\"10.00\"}" ()
+  in
+  assert_eq "signed_auth_header"
+    "HMAC-SHA256 pk_test_key:AS+pbf8GlSGee9Oh5XhpasBpXB488AGEoqjDMx+dwak="
+    (List.assoc "Authorization" hdrs);
+  assert_eq "timestamp_header" "1700000000" (List.assoc "X-Request-Timestamp" hdrs);
+
+  (* 5. Canonical dual-v1 webhook vector *)
+  let secret = "whsec_test_secret" in
+  let body =
+    "{\"event_id\":\"evt_123\",\"event_type\":\"invoice.paid\",\"version\":1,\"occurred_at\":1700000000,\"data\":{\"invoice_id\":\"inv_123\"}}"
+  in
+  let dual_hdr =
+    "t=1700000000,v1=ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff,v1=8f62822925c2d12af1b822edcc1e9392ce064c20d003cbbc11f131485348005b"
+  in
+  assert_true "webhook_canonical_dual_v1"
+    (Paymos.Webhook.verify ~raw_body:body ~signature_header:dual_hdr ~secret ~now:1700000000L ());
   assert_true "webhook_rejects_tampered"
-    (not (Paymos.Webhook.verify ~raw_body:(body ^ " ") ~signature_header:sig_hdr ~secret ~now:ts ()));
+    (not (Paymos.Webhook.verify ~raw_body:(body ^ " ") ~signature_header:dual_hdr ~secret ~now:1700000000L ()));
   assert_true "webhook_rejects_expired"
-    (not (Paymos.Webhook.verify ~raw_body:body ~signature_header:sig_hdr ~secret ~now:(Int64.add ts 400L) ()));
+    (not (Paymos.Webhook.verify ~raw_body:body ~signature_header:dual_hdr ~secret ~now:1700000400L ()));
   assert_true "webhook_rejects_malformed"
-    (not (Paymos.Webhook.verify ~raw_body:body ~signature_header:"bad" ~secret ~now:ts ()));
+    (not (Paymos.Webhook.verify ~raw_body:body ~signature_header:"bad" ~secret ~now:1700000000L ()));
 
-  (* 5. Invoice JSON encoding *)
+  (* 6. Canonical invoice JSON encoding *)
   let req =
     Paymos.Invoice.make_create_request
+      ~project_id:"prj_1"
       ~amount:"29.99"
       ~currency:"usd"
       ~external_order_id:"ORD-42"
-      ~description:"Pro \"Plan\""
-      ~success_url:"https://merchant.example/ok"
+      ~network:"trc20"
+      ~client_id:"cust-\"42\""
       ()
   in
   let json = Paymos.Invoice.to_json req in
   assert_eq "invoice_json"
-    "{\"amount\":\"29.99\",\"currency\":\"USD\",\"externalOrderId\":\"ORD-42\",\"description\":\"Pro \\\"Plan\\\"\",\"successUrl\":\"https://merchant.example/ok\"}"
+    "{\"project_id\":\"prj_1\",\"amount\":\"29.99\",\"currency\":\"USD\",\"external_order_id\":\"ORD-42\",\"network\":\"TRC20\",\"client_id\":\"cust-\\\"42\\\"\"}"
     json;
 
   Printf.printf "ALL OCAML TESTS PASSED\n"
