@@ -178,7 +178,7 @@ module Config = struct
     base_url : string;
   }
 
-  (* Sandbox (pk_test_*) and Production (pk_live_*) share https://api.paymos.io. *)
+  (* Sandbox pk_test_... and Production pk_live_... share https://api.paymos.io. *)
   let default_base_url = "https://api.paymos.io"
 
   let make ?base_url ~api_key ~api_secret () =

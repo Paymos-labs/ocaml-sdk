@@ -11,7 +11,7 @@ opam install paymos
 ## Quick Start
 
 ```ocaml
-(* Configure Merchant API — Sandbox (pk_test_*) and Production (pk_live_*) share https://api.paymos.io *)
+(* Configure Merchant API — Sandbox pk_test_... and Production pk_live_... share https://api.paymos.io *)
 let cfg = Paymos.Config.make ~api_key:"pk_live_..." ~api_secret:"sk_live_..." ()
 let url = Paymos.Config.invoices_url cfg
 
