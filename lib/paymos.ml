@@ -181,15 +181,251 @@ module Config = struct
   (* Sandbox pk_test_... and Production pk_live_... share https://api.paymos.io. *)
   let default_base_url = "https://api.paymos.io"
 
+  let has_crlf_or_nul s =
+    let found = ref false in
+    for i = 0 to String.length s - 1 do
+      let c = s.[i] in
+      if c = '\r' || c = '\n' || c = '\000' then found := true
+    done;
+    !found
+
+  let has_suffix s suffix =
+    let slen = String.length s in
+    let plen = String.length suffix in
+    slen >= plen && String.sub s (slen - plen) plen = suffix
+
+  let validate_port port_str =
+    let len = String.length port_str in
+    if len = 0 || len > 5 then
+      invalid_arg "base_url port must be a number in range 1..65535";
+    let port = ref 0 in
+    for i = 0 to len - 1 do
+      let c = port_str.[i] in
+      if c < '0' || c > '9' then invalid_arg "base_url port must be numeric";
+      port := (!port * 10) + (Char.code c - Char.code '0')
+    done;
+    if !port < 1 || !port > 65535 then
+      invalid_arg "base_url port out of range 1..65535"
+
+  let is_numeric_or_hex_label label =
+    let len = String.length label in
+    if len = 0 then false
+    else if len > 2 && label.[0] = '0' && (label.[1] = 'x' || label.[1] = 'X') then (
+      let ok = ref true in
+      for i = 2 to len - 1 do
+        let c = label.[i] in
+        if not ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) then
+          ok := false
+      done;
+      !ok)
+    else (
+      let ok = ref true in
+      for i = 0 to len - 1 do
+        let c = label.[i] in
+        if c < '0' || c > '9' then ok := false
+      done;
+      !ok)
+
+  let is_non_public_or_noncanonical_ipv4 host =
+    let labels = String.split_on_char '.' host in
+    if labels = [] then true
+    else if not (List.for_all is_numeric_or_hex_label labels) then false
+    else
+      match labels with
+      | [ p0; p1; p2; p3 ] ->
+          let parse_octet part =
+            let len = String.length part in
+            if len = 0 || len > 3 || (len > 1 && part.[0] = '0') then None
+            else
+              let v = ref 0 in
+              let ok = ref true in
+              for i = 0 to len - 1 do
+                let c = part.[i] in
+                if c < '0' || c > '9' then ok := false
+                else v := (!v * 10) + (Char.code c - Char.code '0')
+              done;
+              if !ok && !v <= 255 then Some !v else None
+          in
+          (match (parse_octet p0, parse_octet p1, parse_octet p2, parse_octet p3) with
+          | Some b0, Some b1, Some _, Some _ ->
+              b0 = 0
+              || b0 = 10
+              || (b0 = 100 && b1 land 0xC0 = 64)
+              || b0 = 127
+              || (b0 = 169 && b1 = 254)
+              || (b0 = 172 && b1 >= 16 && b1 <= 31)
+              || (b0 = 192 && b1 = 168)
+              || (b0 = 198 && (b1 = 18 || b1 = 19))
+              || b0 >= 224
+          | _ -> true)
+      | _ -> true
+
+  let parse_ipv6_groups host =
+    let len = String.length host in
+    if len = 0 || String.contains host '.' || String.contains host '%' then None
+    else
+      let parse_part part =
+        if part = "" then Some []
+        else
+          let segs = String.split_on_char ':' part in
+          let rec loop acc = function
+            | [] -> Some (List.rev acc)
+            | seg :: rest ->
+                let slen = String.length seg in
+                if slen = 0 || slen > 4 then None
+                else
+                  let v = ref 0 in
+                  let ok = ref true in
+                  for i = 0 to slen - 1 do
+                    let c = seg.[i] in
+                    let d =
+                      if c >= '0' && c <= '9' then Char.code c - Char.code '0'
+                      else if c >= 'a' && c <= 'f' then 10 + Char.code c - Char.code 'a'
+                      else if c >= 'A' && c <= 'F' then 10 + Char.code c - Char.code 'A'
+                      else -1
+                    in
+                    if d < 0 then ok := false else v := (!v lsl 4) lor d
+                  done;
+                  if !ok then loop (!v :: acc) rest else None
+          in
+          loop [] segs
+      in
+      let find_double_colon from =
+        let rec scan i =
+          if i + 1 >= len then None
+          else if host.[i] = ':' && host.[i + 1] = ':' then Some i
+          else scan (i + 1)
+        in
+        scan from
+      in
+      match find_double_colon 0 with
+      | None -> (
+          match parse_part host with
+          | Some gs when List.length gs = 8 -> Some (Array.of_list gs)
+          | _ -> None)
+      | Some idx -> (
+          if find_double_colon (idx + 2) <> None then None
+          else
+            match
+              (parse_part (String.sub host 0 idx), parse_part (String.sub host (idx + 2) (len - idx - 2)))
+            with
+            | Some left, Some right when List.length left + List.length right < 8 ->
+                let arr = Array.make 8 0 in
+                List.iteri (fun i v -> arr.(i) <- v) left;
+                let offset = 8 - List.length right in
+                List.iteri (fun i v -> arr.(offset + i) <- v) right;
+                Some arr
+            | _ -> None)
+
+  let is_non_public_ipv6_groups g =
+    let first4_zero = g.(0) = 0 && g.(1) = 0 && g.(2) = 0 && g.(3) = 0 in
+    (first4_zero && g.(4) = 0 && (g.(5) = 0 || g.(5) = 0xFFFF))
+    || (first4_zero && g.(4) = 0xFFFF && g.(5) = 0)
+    || (g.(0) = 0x0064 && g.(1) = 0xFF9B)
+    || g.(0) land 0xFFC0 = 0xFE80
+    || g.(0) land 0xFFC0 = 0xFEC0
+    || g.(0) land 0xFE00 = 0xFC00
+    || g.(0) land 0xFF00 = 0xFF00
+    || (g.(0) = 0x2001 && g.(1) = 0x0DB8)
+    || (g.(0) = 0x0100 && g.(1) = 0 && g.(2) = 0 && g.(3) = 0)
+
+  let validate_base_url raw =
+    if has_crlf_or_nul raw then invalid_arg "base_url must not contain CR, LF, or NUL";
+    let s = String.trim raw in
+    if s = "" then default_base_url
+    else (
+      let len = String.length s in
+      for i = 0 to len - 1 do
+        let code = Char.code s.[i] in
+        if code <= 0x20 || code = 0x7f || s.[i] = '?' || s.[i] = '#' || s.[i] = '@' || s.[i] = '\\' then
+          invalid_arg "base_url must not contain whitespace, control characters, userinfo, query, fragment, or backslashes"
+      done;
+      let rec strip_trailing_slashes n =
+        if n > 0 && s.[n - 1] = '/' then strip_trailing_slashes (n - 1) else n
+      in
+      let clean = String.sub s 0 (strip_trailing_slashes len) in
+      let lower = String.lowercase_ascii clean in
+      if String.length lower <= 8 || String.sub lower 0 8 <> "https://" then
+        invalid_arg "base_url must use https:// scheme";
+      let rest = String.sub clean 8 (String.length clean - 8) in
+      let authority =
+        match String.index_opt rest '/' with
+        | Some idx -> String.sub rest 0 idx
+        | None -> rest
+      in
+      let auth_len = String.length authority in
+      if auth_len = 0 || authority.[0] = ':' then
+        invalid_arg "base_url must include a non-empty host";
+      if authority.[0] = '[' then (
+        match String.index_opt authority ']' with
+        | None -> invalid_arg "base_url contains malformed IPv6 host"
+        | Some close_idx ->
+            if close_idx <= 1 then invalid_arg "base_url contains empty IPv6 host";
+            let ipv6_host = String.sub authority 1 (close_idx - 1) in
+            if close_idx + 1 < auth_len then (
+              if authority.[close_idx + 1] <> ':' then
+                invalid_arg "base_url contains malformed IPv6 authority";
+              validate_port (String.sub authority (close_idx + 2) (auth_len - close_idx - 2)));
+            (match parse_ipv6_groups ipv6_host with
+            | Some g when not (is_non_public_ipv6_groups g) -> ()
+            | _ ->
+                invalid_arg
+                  "base_url must not target malformed, loopback, link-local, unique-local, multicast, or reserved IPv6 addresses"))
+      else (
+        let raw_host =
+          match String.rindex_opt authority ':' with
+          | Some colon ->
+              if String.index_opt authority ':' <> Some colon then
+                invalid_arg "base_url contains malformed host/port";
+              validate_port (String.sub authority (colon + 1) (auth_len - colon - 1));
+              String.sub authority 0 colon
+          | None -> authority
+        in
+        let lower_host = String.lowercase_ascii raw_host in
+        let rec strip_dots n =
+          if n > 0 && lower_host.[n - 1] = '.' then strip_dots (n - 1) else n
+        in
+        let host = String.sub lower_host 0 (strip_dots (String.length lower_host)) in
+        if host = "" then invalid_arg "base_url must include a non-empty host";
+        if
+          host = "localhost"
+          || host = "metadata"
+          || host = "metadata.google.internal"
+          || has_suffix host ".localhost"
+          || has_suffix host ".local"
+          || has_suffix host ".localdomain"
+          || has_suffix host ".internal"
+        then invalid_arg "base_url must not target localhost or internal host names";
+        if is_non_public_or_noncanonical_ipv4 host then
+          invalid_arg
+            "base_url must not target loopback, private, link-local, non-canonical, or reserved IPv4 addresses");
+      clean)
+
+  let validate_invoice_id id =
+    if has_crlf_or_nul id then invalid_arg "invoice_id must not contain CR, LF, or NUL";
+    let trimmed = String.trim id in
+    let len = String.length trimmed in
+    if len = 0 || len > 128 || trimmed = "." || trimmed = ".." then
+      invalid_arg "invalid invoice_id";
+    for i = 0 to len - 1 do
+      let c = trimmed.[i] in
+      let ok =
+        (c >= 'a' && c <= 'z')
+        || (c >= 'A' && c <= 'Z')
+        || (c >= '0' && c <= '9')
+        || c = '_' || c = '-'
+      in
+      if not ok then invalid_arg "invalid invoice_id"
+    done;
+    trimmed
+
   let make ?base_url ~api_key ~api_secret () =
+    if has_crlf_or_nul api_key || has_crlf_or_nul api_secret then
+      invalid_arg "api_key and api_secret must not contain CR, LF, or NUL";
     let url =
       match base_url with
-      | Some u when String.trim u <> "" ->
-          let s = String.trim u in
-          if String.length s > 0 && s.[String.length s - 1] = '/' then
-            String.sub s 0 (String.length s - 1)
-          else s
-      | _ -> default_base_url
+      | Some u -> validate_base_url u
+      | None -> default_base_url
     in
     {
       api_key = String.trim api_key;
@@ -220,7 +456,7 @@ module Config = struct
 
   let time_url cfg = cfg.base_url ^ "/v1/time"
   let invoices_url cfg = cfg.base_url ^ "/v1/invoices"
-  let invoice_url cfg id = cfg.base_url ^ "/v1/invoices/" ^ id
+  let invoice_url cfg id = cfg.base_url ^ "/v1/invoices/" ^ validate_invoice_id id
   let payment_channels_url cfg = cfg.base_url ^ "/v1/payment-channels"
   let refunds_url cfg = cfg.base_url ^ "/v1/refunds"
   let withdrawals_url cfg = cfg.base_url ^ "/v1/withdrawals"
@@ -241,25 +477,55 @@ module Webhook = struct
       done;
       !ok
 
+  let parse_strict_timestamp s =
+    let len = String.length s in
+    if len = 0 || len > 12 then None
+    else if len > 1 && s.[0] = '0' then None
+    else
+      let rec loop i acc =
+        if i = len then Some acc
+        else
+          match s.[i] with
+          | '0' .. '9' as c ->
+              let d = Int64.of_int (Char.code c - Char.code '0') in
+              loop (i + 1) (Int64.add (Int64.mul acc 10L) d)
+          | _ -> None
+      in
+      loop 0 0L
+
+  let within_tolerance ~current ~ts ~tolerance_seconds =
+    if tolerance_seconds <= 0 then false
+    else
+      let high, low = if current >= ts then (current, ts) else (ts, current) in
+      let diff = Int64.sub high low in
+      diff >= 0L && diff <= Int64.of_int tolerance_seconds
+
   let parse_header header =
     let parts = String.split_on_char ',' header in
     let ts = ref None in
     let sigs = ref [] in
+    let sig_count = ref 0 in
+    let invalid = ref false in
     List.iter
       (fun part ->
-        match String.index_opt part '=' with
-        | None -> ()
-        | Some idx ->
-            let k = String.trim (String.sub part 0 idx) in
-            let v = String.trim (String.sub part (idx + 1) (String.length part - idx - 1)) in
-            if k = "t" then (
-              match Int64.of_string_opt v with
-              | Some t when t >= 0L -> ts := Some t
-              | _ -> ())
-            else if k = "v1" && is_hex64 v then
-              sigs := String.lowercase_ascii v :: !sigs)
+        if not !invalid then
+          match String.index_opt part '=' with
+          | None -> ()
+          | Some idx ->
+              let k = String.trim (String.sub part 0 idx) in
+              let v = String.trim (String.sub part (idx + 1) (String.length part - idx - 1)) in
+              if k = "t" then (
+                if Option.is_some !ts then invalid := true
+                else
+                  match parse_strict_timestamp v with
+                  | Some t -> ts := Some t
+                  | None -> invalid := true)
+              else if k = "v1" && is_hex64 v then (
+                incr sig_count;
+                if !sig_count > 16 then invalid := true
+                else sigs := String.lowercase_ascii v :: !sigs))
       parts;
-    (!ts, List.rev !sigs)
+    if !invalid then (None, []) else (!ts, List.rev !sigs)
 
   let sign ~timestamp ~raw_body ~secret =
     let digest = Crypto.hmac_sha256_hex ~key:secret (Int64.to_string timestamp ^ "." ^ raw_body) in
@@ -274,7 +540,7 @@ module Webhook = struct
       () =
     let secret = String.trim secret in
     let header = String.trim signature_header in
-    if secret = "" || header = "" then false
+    if tolerance_seconds <= 0 || secret = "" || header = "" then false
     else
       match parse_header header with
       | None, _ | _, [] -> false
@@ -284,8 +550,7 @@ module Webhook = struct
             | Some n -> n
             | None -> Int64.of_float (Unix.time ())
           in
-          let age = Int64.abs (Int64.sub current ts) in
-          if tolerance_seconds > 0 && age > Int64.of_int tolerance_seconds then false
+          if not (within_tolerance ~current ~ts ~tolerance_seconds) then false
           else
             let expected = Crypto.hmac_sha256_hex ~key:secret (Int64.to_string ts ^ "." ^ raw_body) in
             List.exists (fun cand -> Crypto.constant_time_equal expected cand) candidates
