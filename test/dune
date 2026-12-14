@@ -1,0 +1,6 @@
+(test
+ (name test_paymos)
+ (libraries paymos)
+ (deps fixtures/contract.json)
+ (flags
+  (:standard -w @a-4-40-42-44-48-70)))

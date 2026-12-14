@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    name: OCaml ${{ matrix.ocaml-compiler }} (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+        ocaml-compiler: ["4.14.x", "5.2.x"]
+        include:
+          - os: macos-latest
+            ocaml-compiler: "5.2.x"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up OCaml ${{ matrix.ocaml-compiler }}
+        uses: ocaml/setup-ocaml@v3
+        with:
+          ocaml-compiler: ${{ matrix.ocaml-compiler }}
+
+      - name: Install build and doc dependencies
+        run: opam install --yes dune odoc
+
+      - name: Lint paymos.opam (strict)
+        run: opam lint --strict paymos.opam
+
+      - name: Build library, run conformance tests, and generate odoc
+        run: opam exec -- dune build @all @runtest @doc
